@@ -1,0 +1,617 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Image Grid Cutter</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #f3f4f6;
+            color: #1f2937;
+            margin: 0;
+            padding: 0;
+            display: flex;
+            flex-direction: column;
+            min-height: 100vh;
+        }
+
+        /* Update workspace to handle panning and zooming */
+        #workspaceWrapper {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #e5e7eb;
+            cursor: crosshair;
+        }
+
+        #transformContainer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            transform-origin: 0 0; /* Scaling origin handled by JS */
+            /* Default line thickness controlled by JS custom property */
+            --zoom: 1; 
+        }
+
+        #imageCanvas {
+            display: block;
+            pointer-events: none; /* Let the container handle clicks */
+        }
+
+        .cut-line {
+            position: absolute;
+            background-color: #ef4444; /* Red for visibility */
+            z-index: 10;
+        }
+
+        /* Hit area pseudo-elements to make grabbing lines easy at any zoom */
+        .cut-line::after {
+            content: '';
+            position: absolute;
+        }
+
+        .cut-line.horizontal {
+            width: 100%;
+            height: calc(2px / var(--zoom));
+            left: 0;
+            transform: translateY(-50%);
+            cursor: ns-resize;
+        }
+        .cut-line.horizontal::after {
+            top: calc(-8px / var(--zoom));
+            bottom: calc(-8px / var(--zoom));
+            left: 0;
+            right: 0;
+        }
+
+        .cut-line.vertical {
+            height: 100%;
+            width: calc(2px / var(--zoom));
+            top: 0;
+            transform: translateX(-50%);
+            cursor: ew-resize;
+        }
+        .cut-line.vertical::after {
+            left: calc(-8px / var(--zoom));
+            right: calc(-8px / var(--zoom));
+            top: 0;
+            bottom: 0;
+        }
+
+        .cut-line:hover {
+            background-color: #f87171;
+        }
+
+        .cut-line.selected {
+            background-color: #eab308; /* Yellow for selection */
+            box-shadow: 0 0 calc(8px / var(--zoom)) rgba(234, 179, 8, 0.8);
+            z-index: 15;
+        }
+
+        .cell-overlay {
+            position: absolute;
+            background-color: rgba(59, 130, 246, 0.2);
+            border: calc(1px / var(--zoom)) solid transparent;
+            z-index: 5;
+            cursor: pointer;
+            transition: background-color 0.2s, border-color 0.2s;
+            pointer-events: none;
+        }
+
+        .cell-overlay.active {
+            pointer-events: auto;
+        }
+
+        .cell-overlay.active:hover {
+            background-color: rgba(59, 130, 246, 0.4);
+            border-color: #3b82f6;
+        }
+
+        .mode-btn {
+            transition: all 0.2s;
+        }
+        .mode-btn.active-mode {
+            background-color: #3b82f6;
+            color: white;
+            border-color: #2563eb;
+        }
+    </style>
+</head>
+<body class="p-6">
+
+    <div class="max-w-5xl mx-auto w-full">
+        <header class="mb-6 flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+            <div>
+                <h1 class="text-3xl font-bold text-gray-800">Image Grid Cutter</h1>
+                <p class="text-sm text-gray-600 mt-1">Upload an image, add lines, and click cells to download.</p>
+            </div>
+            
+            <div class="flex items-center gap-3 bg-white p-3 rounded-lg shadow-sm border border-gray-200">
+                <label for="imageUpload" class="cursor-pointer bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded shadow transition-colors text-sm font-medium">
+                    Upload Image
+                </label>
+                <input type="file" id="imageUpload" accept="image/*" class="hidden">
+                <button id="clearLinesBtn" class="bg-gray-200 hover:bg-gray-300 text-gray-800 px-4 py-2 rounded shadow-sm transition-colors text-sm font-medium disabled:opacity-50" disabled>
+                    Clear Lines
+                </button>
+                <button id="fitScreenBtn" class="bg-gray-200 hover:bg-gray-300 text-gray-800 px-4 py-2 rounded shadow-sm transition-colors text-sm font-medium disabled:opacity-50" disabled>
+                    Fit to Screen
+                </button>
+            </div>
+        </header>
+
+        <div class="bg-white rounded-xl shadow-md p-4 mb-6 border border-gray-200">
+            <div class="flex flex-wrap gap-4 items-center justify-between">
+                
+                <div class="flex flex-col sm:flex-row gap-2">
+                    <span class="text-sm font-semibold text-gray-700 self-center mr-2">Mode:</span>
+                    <button id="modeHLine" class="mode-btn active-mode px-4 py-2 rounded border border-gray-300 text-sm font-medium hover:bg-gray-50">
+                        + Horizontal Line
+                    </button>
+                    <button id="modeVLine" class="mode-btn px-4 py-2 rounded border border-gray-300 text-sm font-medium hover:bg-gray-50">
+                        + Vertical Line
+                    </button>
+                    <button id="modeExport" class="mode-btn px-4 py-2 rounded border border-gray-300 text-sm font-medium hover:bg-gray-50 flex items-center gap-2">
+                        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                        Export Cells
+                    </button>
+                </div>
+
+                <div id="instructionText" class="text-sm text-blue-600 bg-blue-50 px-3 py-1.5 rounded border border-blue-100 hidden">
+                    Click to add a line. Drag lines to move. Press Delete to remove. Scroll to zoom.
+                </div>
+            </div>
+        </div>
+
+        <!-- The main workspace for image and lines -->
+        <div class="flex justify-center items-center w-full bg-gray-100 rounded-xl border border-gray-300 p-0 overflow-hidden relative min-h-[500px] h-[65vh]" id="workspaceContainer">
+            
+            <div id="workspaceWrapper" class="hidden">
+                <div id="transformContainer">
+                    <canvas id="imageCanvas"></canvas>
+                    <div id="linesContainer"></div>
+                    <div id="cellsContainer"></div>
+                </div>
+            </div>
+            
+            <div id="emptyState" class="flex flex-col items-center justify-center text-gray-400 h-full w-full absolute inset-0 z-10 pointer-events-none">
+                <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="mb-4 opacity-50"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
+                <p class="text-lg">Please upload an image to begin</p>
+            </div>
+        </div>
+
+    </div>
+
+    <script>
+        // State variables
+        let currentImage = null;
+        let horizontalLines = []; // Array of objects: { id: string, pos: number }
+        let verticalLines = [];   // Array of objects: { id: string, pos: number }
+        let currentMode = 'hline'; // 'hline', 'vline', or 'export'
+        let originalFileName = 'image';
+        
+        // Transform / Zoom / Pan state
+        let zoomScale = 1;
+        let panX = 0;
+        let panY = 0;
+        let isPanning = false;
+        let startPanX = 0;
+        let startPanY = 0;
+
+        // Interaction state
+        let selectedLineId = null;
+        let activeDragLine = null; // Reference to the line object being dragged
+        let isDraggingLine = false;
+        
+        // DOM Elements
+        const imageUpload = document.getElementById('imageUpload');
+        const workspaceWrapper = document.getElementById('workspaceWrapper');
+        const transformContainer = document.getElementById('transformContainer');
+        const workspaceContainer = document.getElementById('workspaceContainer');
+        const emptyState = document.getElementById('emptyState');
+        const canvas = document.getElementById('imageCanvas');
+        const ctx = canvas.getContext('2d');
+        const linesContainer = document.getElementById('linesContainer');
+        const cellsContainer = document.getElementById('cellsContainer');
+        
+        const modeHLineBtn = document.getElementById('modeHLine');
+        const modeVLineBtn = document.getElementById('modeVLine');
+        const modeExportBtn = document.getElementById('modeExport');
+        const clearLinesBtn = document.getElementById('clearLinesBtn');
+        const fitScreenBtn = document.getElementById('fitScreenBtn');
+        const instructionText = document.getElementById('instructionText');
+
+        // Initial setup
+        updateInstructions();
+
+        function generateId() {
+            return Math.random().toString(36).substr(2, 9);
+        }
+
+        imageUpload.addEventListener('change', function(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+
+            originalFileName = file.name.replace(/\.[^/.]+$/, "");
+
+            const reader = new FileReader();
+            reader.onload = function(event) {
+                const img = new Image();
+                img.onload = function() {
+                    currentImage = img;
+                    
+                    workspaceWrapper.classList.remove('hidden');
+                    emptyState.classList.add('hidden');
+                    clearLinesBtn.disabled = false;
+                    fitScreenBtn.disabled = false;
+                    instructionText.classList.remove('hidden');
+
+                    canvas.width = img.width;
+                    canvas.height = img.height;
+                    ctx.drawImage(img, 0, 0);
+                    
+                    horizontalLines = [];
+                    verticalLines = [];
+                    selectedLineId = null;
+                    
+                    fitToScreen();
+                    renderLines();
+                    renderCells();
+                }
+                img.src = event.target.result;
+            }
+            reader.readAsDataURL(file);
+        });
+
+        function updateTransform() {
+            transformContainer.style.transform = `translate(${panX}px, ${panY}px) scale(${zoomScale})`;
+            transformContainer.style.setProperty('--zoom', zoomScale);
+        }
+
+        function fitToScreen() {
+            if (!currentImage) return;
+            const rect = workspaceWrapper.getBoundingClientRect();
+            const pad = 40; // padding
+            
+            const scaleX = (rect.width - pad) / canvas.width;
+            const scaleY = (rect.height - pad) / canvas.height;
+            
+            zoomScale = Math.min(scaleX, scaleY, 1); // Don't scale up past 100% on load
+            
+            panX = (rect.width - (canvas.width * zoomScale)) / 2;
+            panY = (rect.height - (canvas.height * zoomScale)) / 2;
+            
+            updateTransform();
+        }
+
+        fitScreenBtn.addEventListener('click', fitToScreen);
+        window.addEventListener('resize', fitToScreen);
+
+        workspaceWrapper.addEventListener('wheel', (e) => {
+            if (!currentImage) return;
+            e.preventDefault(); // Prevent page scrolling
+
+            const zoomSensitivity = 0.001;
+            const delta = e.deltaY * -zoomSensitivity;
+            let newScale = zoomScale * Math.exp(delta);
+            newScale = Math.max(0.05, Math.min(newScale, 50)); // Clamp scale
+
+            const rect = workspaceWrapper.getBoundingClientRect();
+            const mouseX = e.clientX - rect.left;
+            const mouseY = e.clientY - rect.top;
+
+            // Math to keep the point under the mouse stationary
+            const imgX = (mouseX - panX) / zoomScale;
+            const imgY = (mouseY - panY) / zoomScale;
+
+            panX = mouseX - imgX * newScale;
+            panY = mouseY - imgY * newScale;
+            zoomScale = newScale;
+
+            updateTransform();
+        });
+
+        function setMode(mode) {
+            currentMode = mode;
+            selectedLineId = null; // Clear selection on mode switch
+            
+            modeHLineBtn.classList.toggle('active-mode', mode === 'hline');
+            modeHLineBtn.classList.toggle('bg-blue-500', mode === 'hline');
+            modeHLineBtn.classList.toggle('text-white', mode === 'hline');
+            
+            modeVLineBtn.classList.toggle('active-mode', mode === 'vline');
+            modeVLineBtn.classList.toggle('bg-blue-500', mode === 'vline');
+            modeVLineBtn.classList.toggle('text-white', mode === 'vline');
+            
+            modeExportBtn.classList.toggle('active-mode', mode === 'export');
+            modeExportBtn.classList.toggle('bg-blue-500', mode === 'export');
+            modeExportBtn.classList.toggle('text-white', mode === 'export');
+
+            updateInstructions();
+            renderLines();
+            renderCells();
+
+            if (mode === 'export') {
+                workspaceWrapper.style.cursor = 'default';
+            } else {
+                workspaceWrapper.style.cursor = 'crosshair';
+            }
+        }
+
+        modeHLineBtn.addEventListener('click', () => setMode('hline'));
+        modeVLineBtn.addEventListener('click', () => setMode('vline'));
+        modeExportBtn.addEventListener('click', () => setMode('export'));
+
+        clearLinesBtn.addEventListener('click', () => {
+            if (confirm("Are you sure you want to clear all lines?")) {
+                horizontalLines = [];
+                verticalLines = [];
+                selectedLineId = null;
+                renderLines();
+                renderCells();
+            }
+        });
+
+        function updateInstructions() {
+            let base = "Click to add a line. Drag to move. Press Delete to remove. Scroll to zoom. Shift-click or Mid-click drag to pan.";
+            if (currentMode === 'hline') {
+                instructionText.textContent = `[Horizontal Mode] ${base}`;
+                instructionText.className = "text-sm text-blue-700 bg-blue-50 px-3 py-1.5 rounded border border-blue-200";
+            } else if (currentMode === 'vline') {
+                instructionText.textContent = `[Vertical Mode] ${base}`;
+                instructionText.className = "text-sm text-green-700 bg-green-50 px-3 py-1.5 rounded border border-green-200";
+            } else if (currentMode === 'export') {
+                instructionText.textContent = "Click on a highlighted region to download that specific cell. Scroll to zoom. Shift-click or Mid-click drag to pan.";
+                instructionText.className = "text-sm text-purple-700 bg-purple-50 px-3 py-1.5 rounded border border-purple-200";
+            }
+        }
+
+        window.addEventListener('mousedown', (e) => {
+            if (!currentImage) return;
+
+            // Handle middle click panning anywhere on the window if interacting with tool
+            if (e.button === 1 || (e.button === 0 && e.shiftKey)) {
+                if (e.target.closest('#workspaceWrapper')) {
+                    isPanning = true;
+                    startPanX = e.clientX - panX;
+                    startPanY = e.clientY - panY;
+                    workspaceWrapper.style.cursor = 'grabbing';
+                    e.preventDefault();
+                    return;
+                }
+            }
+
+            // Only proceed with tool logic if left clicking inside wrapper
+            if (e.button !== 0 || !e.target.closest('#workspaceWrapper')) return;
+
+            // If we are in export mode, clicks on cells are handled by cell event listeners.
+            if (currentMode === 'export') return;
+
+            const isLine = e.target.classList.contains('cut-line');
+
+            if (isLine) {
+                // Select and start drag
+                selectedLineId = e.target.dataset.id;
+                const hLine = horizontalLines.find(l => l.id === selectedLineId);
+                const vLine = verticalLines.find(l => l.id === selectedLineId);
+                
+                if (hLine) { activeDragLine = hLine; activeDragLine.type = 'hline'; }
+                else if (vLine) { activeDragLine = vLine; activeDragLine.type = 'vline'; }
+                
+                isDraggingLine = true;
+                renderLines();
+                e.preventDefault(); // Stop text selection
+                return;
+            }
+
+            // Clicked empty space to add a line (or deselect)
+            const rect = workspaceWrapper.getBoundingClientRect();
+            const mouseX = e.clientX - rect.left;
+            const mouseY = e.clientY - rect.top;
+
+            const imgX = (mouseX - panX) / zoomScale;
+            const imgY = (mouseY - panY) / zoomScale;
+
+            const xPct = (imgX / canvas.width) * 100;
+            const yPct = (imgY / canvas.height) * 100;
+
+            // Clicked outside image bounds - just deselect
+            if (xPct < 0 || xPct > 100 || yPct < 0 || yPct > 100) {
+                selectedLineId = null;
+                renderLines();
+                return;
+            }
+
+            // Add new line
+            const newId = generateId();
+            if (currentMode === 'hline') {
+                const newLine = { id: newId, pos: yPct, type: 'hline' };
+                horizontalLines.push(newLine);
+                selectedLineId = newId;
+                activeDragLine = newLine;
+                isDraggingLine = true;
+            } else if (currentMode === 'vline') {
+                const newLine = { id: newId, pos: xPct, type: 'vline' };
+                verticalLines.push(newLine);
+                selectedLineId = newId;
+                activeDragLine = newLine;
+                isDraggingLine = true;
+            }
+            renderLines();
+        });
+
+        window.addEventListener('mousemove', (e) => {
+            if (isPanning) {
+                panX = e.clientX - startPanX;
+                panY = e.clientY - startPanY;
+                updateTransform();
+                return;
+            }
+
+            if (isDraggingLine && activeDragLine) {
+                const rect = workspaceWrapper.getBoundingClientRect();
+                const mouseX = e.clientX - rect.left;
+                const mouseY = e.clientY - rect.top;
+
+                const imgX = (mouseX - panX) / zoomScale;
+                const imgY = (mouseY - panY) / zoomScale;
+
+                let xPct = (imgX / canvas.width) * 100;
+                let yPct = (imgY / canvas.height) * 100;
+
+                // Clamp to bounds
+                xPct = Math.max(0, Math.min(100, xPct));
+                yPct = Math.max(0, Math.min(100, yPct));
+
+                if (activeDragLine.type === 'hline') {
+                    activeDragLine.pos = yPct;
+                } else {
+                    activeDragLine.pos = xPct;
+                }
+                
+                // For optimal performance while dragging, we could update inline styles, 
+                // but a full re-render is usually fast enough for a few dozen lines.
+                renderLines();
+            }
+        });
+
+        window.addEventListener('mouseup', () => {
+            if (isPanning) {
+                isPanning = false;
+                workspaceWrapper.style.cursor = currentMode === 'export' ? 'default' : 'crosshair';
+            }
+            if (isDraggingLine) {
+                isDraggingLine = false;
+                activeDragLine = null;
+                renderCells(); // Update cells only after drag completes
+            }
+        });
+
+        window.addEventListener('keydown', (e) => {
+            if (e.key === 'Delete' || e.key === 'Backspace') {
+                if (selectedLineId && currentMode !== 'export') {
+                    e.preventDefault(); // Prevent navigating back in browser
+                    horizontalLines = horizontalLines.filter(l => l.id !== selectedLineId);
+                    verticalLines = verticalLines.filter(l => l.id !== selectedLineId);
+                    selectedLineId = null;
+                    renderLines();
+                    renderCells();
+                }
+            }
+        });
+
+        function renderLines() {
+            linesContainer.innerHTML = '';
+
+            horizontalLines.forEach((l) => {
+                const line = document.createElement('div');
+                line.className = 'cut-line horizontal';
+                if (l.id === selectedLineId) line.classList.add('selected');
+                line.style.top = `${l.pos}%`;
+                line.dataset.id = l.id;
+                linesContainer.appendChild(line);
+            });
+
+            verticalLines.forEach((l) => {
+                const line = document.createElement('div');
+                line.className = 'cut-line vertical';
+                if (l.id === selectedLineId) line.classList.add('selected');
+                line.style.left = `${l.pos}%`;
+                line.dataset.id = l.id;
+                linesContainer.appendChild(line);
+            });
+        }
+
+        function renderCells() {
+            cellsContainer.innerHTML = '';
+            
+            if (horizontalLines.length === 0 && verticalLines.length === 0) return;
+
+            // Extract just the positions and sort them
+            const hPositions = horizontalLines.map(l => l.pos).sort((a, b) => a - b);
+            const vPositions = verticalLines.map(l => l.pos).sort((a, b) => a - b);
+
+            const hBounds = [0, ...hPositions, 100];
+            const vBounds = [0, ...vPositions, 100];
+
+            for (let row = 0; row < hBounds.length - 1; row++) {
+                for (let col = 0; col < vBounds.length - 1; col++) {
+                    const topPct = hBounds[row];
+                    const bottomPct = hBounds[row + 1];
+                    const leftPct = vBounds[col];
+                    const rightPct = vBounds[col + 1];
+
+                    const heightPct = bottomPct - topPct;
+                    const widthPct = rightPct - leftPct;
+
+                    const cell = document.createElement('div');
+                    cell.className = `cell-overlay ${currentMode === 'export' ? 'active' : ''}`;
+                    cell.style.top = `${topPct}%`;
+                    cell.style.left = `${leftPct}%`;
+                    cell.style.width = `${widthPct}%`;
+                    cell.style.height = `${heightPct}%`;
+                    
+                    cell.dataset.top = topPct;
+                    cell.dataset.left = leftPct;
+                    cell.dataset.width = widthPct;
+                    cell.dataset.height = heightPct;
+                    cell.dataset.row = row;
+                    cell.dataset.col = col;
+
+                    cell.title = `Export Cell (Row ${row+1}, Col ${col+1})`;
+                    cell.addEventListener('mousedown', handleCellClick);
+                    
+                    cellsContainer.appendChild(cell);
+                }
+            }
+        }
+
+        function handleCellClick(e) {
+            // Allow shift-click to pass through to the window for panning
+            if (e.shiftKey) return; 
+
+            if (currentMode !== 'export' || !currentImage || e.button !== 0) return;
+            e.stopPropagation();
+
+            const cell = e.target;
+            
+            const sourceX = (parseFloat(cell.dataset.left) / 100) * canvas.width;
+            const sourceY = (parseFloat(cell.dataset.top) / 100) * canvas.height;
+            const sourceWidth = (parseFloat(cell.dataset.width) / 100) * canvas.width;
+            const sourceHeight = (parseFloat(cell.dataset.height) / 100) * canvas.height;
+            
+            const row = parseInt(cell.dataset.row) + 1;
+            const col = parseInt(cell.dataset.col) + 1;
+
+            const tempCanvas = document.createElement('canvas');
+            tempCanvas.width = sourceWidth;
+            tempCanvas.height = sourceHeight;
+            const tempCtx = tempCanvas.getContext('2d');
+
+            tempCtx.drawImage(
+                currentImage, 
+                sourceX, sourceY, sourceWidth, sourceHeight,
+                0, 0, sourceWidth, sourceHeight
+            );
+
+            const dataUrl = tempCanvas.toDataURL('image/png');
+            const link = document.createElement('a');
+            link.download = `${originalFileName}_r${row}_c${col}.png`;
+            link.href = dataUrl;
+            document.body.appendChild(link);
+            link.click();
+            document.body.removeChild(link);
+            
+            const originalBg = cell.style.backgroundColor;
+            cell.style.backgroundColor = 'rgba(16, 185, 129, 0.5)';
+            setTimeout(() => {
+                cell.style.backgroundColor = originalBg;
+            }, 300);
+        }
+
+    </script>
+</body>
+</html>
